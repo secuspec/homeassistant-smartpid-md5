@@ -9,11 +9,14 @@ message list is used to publish (retained payload) and to clear (empty payload).
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from typing import Any
 
 from homeassistant.components import mqtt
-from homeassistant.core import HomeAssistant
+from homeassistant.components.mqtt.models import ReceiveMessage
+from homeassistant.core import HomeAssistant, callback
 
 from .const import (
     CHANNELS,
@@ -29,7 +32,13 @@ from .const import (
     TOPIC_BASE,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 ORIGIN = {"name": "smartpid_md5"}
+
+# How long to listen on the discovery tree when sweeping for orphaned configs.
+# Retained messages arrive right after SUBSCRIBE, so a short window is enough.
+ORPHAN_SCAN_SECONDS = 2.0
 
 # Default per-channel setpoint limits, used when the caller passes none.
 DEFAULT_LIMITS: dict[str, tuple[float, float]] = {
@@ -245,3 +254,75 @@ async def async_clear_discovery(
     """
     for msg in messages:
         await mqtt.async_publish(hass, msg["topic"], "", qos=0, retain=True)
+
+
+async def async_clean_orphan_discovery(
+    hass: HomeAssistant,
+    device_id: str,
+    keep_topics: set[str],
+    scan_seconds: float = ORPHAN_SCAN_SECONDS,
+) -> list[str]:
+    """Clear retained discovery configs for this device that we no longer own.
+
+    Self-healing cleanup. Earlier integration attempts — the old init script, this
+    integration's own earlier layouts — may have left retained
+    ``homeassistant/.../config`` topics for the *same* device under a different
+    shape, e.g. the flat ``homeassistant/sensor/smartpidM5_pro_<id>_ch1_temp/config``.
+    Those are never touched by the deterministic publish/clear path, so they linger
+    as ghost entities that a reinstall cannot remove.
+
+    This briefly subscribes to the discovery tree, collects every retained config
+    topic that references this device's identifier, and clears (empty retained
+    payload) any that is not in ``keep_topics`` — the exact set this version
+    currently publishes. Only topics carrying ``smartpidM5_pro_<device_id>`` are
+    ever cleared, so no other integration's discovery is affected. Best-effort: any
+    broker error is logged, never raised. Returns the list of cleared topics.
+    """
+    dev_ident = f"smartpidM5_pro_{device_id}"
+    found: set[str] = set()
+
+    @callback
+    def _collect(msg: ReceiveMessage) -> None:
+        # Only retained, non-empty configs count: an empty retained payload is
+        # already a tombstone, and non-retained traffic is not a stored config.
+        if (
+            msg.retain
+            and msg.payload
+            and dev_ident in msg.topic
+            and msg.topic.endswith("/config")
+        ):
+            found.add(msg.topic)
+
+    try:
+        unsubscribe = await mqtt.async_subscribe(
+            hass, f"{DISCOVERY_PREFIX}/#", _collect, qos=0
+        )
+    except Exception:  # noqa: BLE001 - cleanup is best-effort, never break setup
+        _LOGGER.warning(
+            "Self-heal: could not subscribe to discovery tree; skipping orphan sweep",
+            exc_info=True,
+        )
+        return []
+
+    try:
+        await asyncio.sleep(scan_seconds)
+    finally:
+        unsubscribe()
+
+    orphans = sorted(found - keep_topics)
+    for topic in orphans:
+        try:
+            await mqtt.async_publish(hass, topic, "", qos=0, retain=True)
+        except Exception:  # noqa: BLE001 - keep clearing the rest
+            _LOGGER.warning(
+                "Self-heal: failed to clear orphan topic %s", topic, exc_info=True
+            )
+
+    if orphans:
+        _LOGGER.info(
+            "Self-heal: cleared %d orphaned SmartPID discovery topic(s) for %s: %s",
+            len(orphans),
+            device_id,
+            ", ".join(orphans),
+        )
+    return orphans

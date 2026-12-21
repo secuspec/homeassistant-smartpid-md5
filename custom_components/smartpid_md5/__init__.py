@@ -26,6 +26,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import (
+    async_clean_orphan_discovery,
     async_clear_discovery,
     async_publish_discovery,
     build_discovery_messages,
@@ -74,6 +75,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "Publishing %d SmartPID discovery topics for %s", len(messages), device_id
     )
     await async_publish_discovery(hass, messages)
+
+    # Self-healing cleanup: wipe any retained discovery configs for this device
+    # that an earlier attempt (old init script, a previous layout) left behind and
+    # that this version no longer publishes, so stale ghost entities disappear on
+    # their own instead of needing a manual broker purge. Runs in the background so
+    # it never delays startup; only topics carrying this device's identifier are
+    # ever cleared.
+    keep_topics = {msg["topic"] for msg in messages}
+    hass.async_create_background_task(
+        async_clean_orphan_discovery(hass, device_id, keep_topics),
+        name=f"{DOMAIN}_orphan_sweep_{device_id}",
+    )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

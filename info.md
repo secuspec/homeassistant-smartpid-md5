@@ -23,7 +23,8 @@ integration then creates the entities and binds them to the SmartPID's topics.
 - An MQTT broker reachable by both Home Assistant and the SmartPID (Mosquitto on
   the HA host is recommended), and the **MQTT integration** configured.
 - The SmartPID must be pointed at that broker (address + credentials).
-- The dashboard's history charts need the **ApexCharts** card (also from HACS).
+- The dashboard's history charts need the **ApexCharts** card (also from the
+  Marketplace, or HACS on HA ≤ 2026.10).
 
 See the [README](https://github.com/secuspec/homeassistant-smartpid-md5#readme)
 for full step-by-step setup, including how to find your device ID and the exact

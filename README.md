@@ -37,6 +37,17 @@ is what determines shot consistency.
   (the spec-compliant way to delete a retained message); *Republish* re-sends them.
   A normal setup/reload always re-publishes, and removing the integration entirely
   clears everything via `async_remove_entry`.
+- **Self-healing orphan cleanup** — on every setup the integration briefly scans the
+  retained discovery tree (`homeassistant/#`) in the background and clears any
+  leftover config topic that carries **this** device's identifier
+  (`smartpidM5_pro_<id>`) but is **not** part of the set it currently publishes.
+  This removes ghosts from earlier attempts that used a different topic layout — e.g.
+  the flat `homeassistant/sensor/smartpidM5_pro_<id>_ch1_temp/config` an old init
+  script left behind — which the deterministic *Remove* path can never reach. Only
+  topics bearing this device's identifier are ever touched; other integrations and
+  other device IDs are left alone. (Data/command topics outside `homeassistant/…`,
+  such as a previous `smartpidM5/mini/…` attempt, are **not** in scope — clear those
+  manually on the broker.)
 
   > **Upgrading from ≤ 0.5.x:** cleanup used to be a persistent *option* checkbox.
   > Because it was re-evaluated on every startup, an entry left with it enabled
@@ -58,7 +69,11 @@ All three must be in place **before** you start:
    (*Settings → Devices & services → MQTT*). Its discovery prefix must be the
    default `homeassistant` (MQTT → *Configure* → the prefix field). If you use a
    different prefix, change `DISCOVERY_PREFIX` in `const.py` to match.
-3. **HACS** installed and working (*Settings → Devices & services → HACS*).
+3. A way to install a custom repository:
+   - **HA 2026.11+** — the built-in **Marketplace** (*Settings → Marketplace*,
+     administrators only); nothing to install.
+   - **HA ≤ 2026.10** — **HACS** installed and working
+     (*Settings → Devices & services → HACS*).
 
 ### Point the SmartPID at your broker
 
@@ -91,18 +106,37 @@ Every topic contains a device-specific `<id>` such as `a1b2c3d4e5f6a7`. To read 
    `smartpidM5/pro/a1b2c3d4e5f6a7/dynamic/CH1`.
 4. The **14 characters** between `smartpidM5/pro/` and the next `/` are your ID.
 
-### Step 2 — Install the integration via HACS (custom repository)
+### Step 2 — Install the integration via the Marketplace (custom repository)
 
-1. Open **HACS**.
-2. Top-right **⋮ menu → Custom repositories**.
-3. **Repository:** `https://github.com/secuspec/homeassistant-smartpid-md5`
-   **Type:** `Integration` → **Add**.
-   (The repository must be **public** — HACS cannot access private repositories.)
-4. Close the dialog, search HACS for **“SmartPID M5 PRO”**, open it → **Download**.
+> **Home Assistant 2026.11+** replaced HACS with a built-in **Marketplace**
+> (*Settings → Marketplace*, administrators only). Standalone HACS is blocked from
+> 2026.11 on, and existing HACS installs migrate automatically on first start. The
+> steps below are for the Marketplace; for **older HA (≤ 2026.10)** use HACS — see
+> the note at the end of this step. Nothing in this repository needs to change: it
+> already meets the Marketplace requirements (public repo, ships a `hacs.json`,
+> `custom_components/<domain>` layout).
+
+1. Open **Settings → Marketplace** and accept the one-time warning dialog.
+2. In the upper-right corner, select **Add from link**.
+3. Under **GitHub link**, enter `secuspec/homeassistant-smartpid-md5` (or the full
+   `https://github.com/secuspec/homeassistant-smartpid-md5`) → **Add**.
+   - Adding a custom repository needs a **GitHub connection**. If you haven't
+     connected yet, the Marketplace asks: select **Continue**, open the shown link,
+     enter the code and approve it on GitHub. This is GitHub's device sign-in — no
+     password is entered in Home Assistant, and it requests no access to private
+     repos. (It also enables update checks for the repo every 48 h.)
+   - If the type isn't detected automatically, pick **Integration** under **Type**
+     and select **Add** again.
+4. Select **SmartPID M5 PRO** in the list, open it → **Install**.
 5. **Restart Home Assistant** (*Settings → System → top-right ⋮ → Restart*).
 
-> HACS places the files in `custom_components/smartpid_md5/` for you — no manual
-> file copying.
+> The Marketplace places the files in `custom_components/smartpid_md5/` for you — no
+> manual file copying.
+>
+> **Older HA (≤ 2026.10, HACS):** Open **HACS → ⋮ → Custom repositories**, add
+> `https://github.com/secuspec/homeassistant-smartpid-md5` with type **Integration**,
+> then search HACS for **“SmartPID M5 PRO”**, **Download** it, and restart. (HACS
+> cannot access private repositories either, so the repo must stay public.)
 
 ### Step 3 — Add and configure the integration
 
@@ -166,24 +200,26 @@ own section: current-temperature tile, a **setpoint slider**, a **typeable
 numeric setpoint field**, run/mode/power, and a continuous **temperature-history
 chart** with a setpoint ±2 °C tolerance band for reading stability.
 
-> **HACS cannot install a dashboard config.** The HACS “Dashboard” type only
-> installs frontend *cards* (JavaScript), not a finished dashboard. So the
-> integration and the ApexCharts card install via HACS with no file copying, but
-> the dashboard itself is pasted **once** into the UI (Step 3 below). This is a
-> HACS limitation, not an oversight.
+> **The Marketplace can't install a finished dashboard.** Its “Dashboard” content
+> type only installs frontend *cards* (JavaScript), not a dashboard config. So the
+> integration and the ApexCharts card install via the Marketplace (or HACS on older
+> HA) with no file copying, but the dashboard itself is pasted **once** into the UI
+> (Step 3 below). This is a store limitation, not an oversight.
 
-### Step 1 — Install the ApexCharts card via HACS
+### Step 1 — Install the ApexCharts card via the Marketplace
 
 The history charts need it.
 
-1. Open **HACS** and search for **“ApexCharts Card”** (it is in the default HACS
-   store — no custom repository needed).
-2. Open it → **Download** → **Restart Home Assistant** (or reload resources).
+1. Open **Settings → Marketplace** and search for **“ApexCharts Card”** (it is in
+   the default catalog — no custom repository needed). On older HA (≤ 2026.10),
+   open **HACS** and search there instead.
+2. Open it → **Install** → **Restart Home Assistant** (or reload resources).
 
 > If your dashboards run in **YAML mode**, also add the resource manually:
 > *Settings → Dashboards → ⋮ → Resources →* `/hacsfiles/apexcharts-card/apexcharts-card.js`,
-> type **JavaScript Module**. In the default (UI/storage) mode HACS registers it
-> automatically.
+> type **JavaScript Module**. (The legacy `/hacsfiles/` path still works under the
+> Marketplace; newly installed resources live under `/local/community/`.) In the
+> default (UI/storage) mode the resource is registered automatically.
 
 ### Step 2 — Confirm the entity IDs
 
